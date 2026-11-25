@@ -5,7 +5,6 @@ import '../services/cloud_sync_service.dart';
 import '../services/iptv_service.dart';
 import '../services/playlist_content.dart';
 import '../services/storage_service.dart';
-import '../widgets/brand_pulse_logo.dart';
 import 'home_screen.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -87,7 +86,7 @@ class _LoginScreenState extends State<LoginScreen> {
           password: _passwordController.text,
         );
 
-        final success = await iptvService.login();
+        final success = await iptvService.login(curtain: false);
 
         if (success) {
           final storageService = StorageService();
@@ -360,7 +359,14 @@ class _LoginScreenState extends State<LoginScreen> {
                 onPressed: _isLoading || !_canSubmit ? null : _login,
                 style: context.primaryButtonStyle,
                 child: _isLoading
-                    ? const BrandPulseLogo(size: 28)
+                    ? const SizedBox(
+                        height: 22,
+                        width: 22,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
                     : Text(
                         AppText.get(_isEditing ? 'save' : 'login'),
                         style: const TextStyle(fontSize: buttonFontSize),

@@ -20,6 +20,10 @@ import UIKit
     channel.setMethodCallHandler { call, result in
       if call.method == "restorePlaybackAudio" {
         self.restorePlaybackAudio(result: result)
+      } else if call.method == "setKeepScreenOn" {
+        let args = call.arguments as? [String: Any]
+        UIApplication.shared.isIdleTimerDisabled = (args?["on"] as? Bool) ?? false
+        result(nil)
       } else {
         result(FlutterMethodNotImplemented)
       }

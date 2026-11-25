@@ -25,12 +25,14 @@ class CloudSyncService with WidgetsBindingObserver {
   static const _watchDebounce = Duration(seconds: 3);
   static const _cloudTimeout = Duration(seconds: 8);
   static const _fullPullFreshness = Duration(seconds: 4);
+  static const _retryDelay = Duration(seconds: 30);
 
   bool _ready = false;
   bool _started = false;
   bool _observingLifecycle = false;
   Timer? _watchTimer;
   Timer? _notifyTimer;
+  Timer? _retryTimer;
   DateTime? _lastFullPullAt;
   Future<void>? _inFlightPull;
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _favSub;
@@ -48,6 +50,8 @@ class CloudSyncService with WidgetsBindingObserver {
     required String username,
     required String password,
   }) async {
+    _retryTimer?.cancel();
+    _retryTimer = null;
     if (host.isEmpty || username.isEmpty || password.isEmpty) return;
 
     if (!await _ensureFirebase()) return;
@@ -63,10 +67,23 @@ class CloudSyncService with WidgetsBindingObserver {
       Log.d('CloudSync', 'Hazır uid=${FirebaseAuth.instance.currentUser?.uid}');
     } catch (e, st) {
       Log.e('CloudSync', e, st);
+      // Çevrimdışı açılışta giriş düşer; bağlantı gelince kendiliğinden bağlansın.
+      if (!_started) {
+        _retryTimer = Timer(_retryDelay, () {
+          unawaited(start(
+            host: host,
+            port: port,
+            username: username,
+            password: password,
+          ));
+        });
+      }
     }
   }
 
   Future<void> stop() async {
+    _retryTimer?.cancel();
+    _retryTimer = null;
     _watchTimer?.cancel();
     _watchTimer = null;
     _notifyTimer?.cancel();

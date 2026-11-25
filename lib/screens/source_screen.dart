@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../models/saved_playlist.dart';
@@ -66,19 +68,39 @@ class _SourceScreenState extends State<SourceScreen> {
       username: playlist.username,
       password: playlist.password,
     );
-    final ok = await iptv.login();
+    bool ok;
+    var reachable = true;
+    try {
+      ok = await iptv.login(timeout: const Duration(seconds: 15));
+    } catch (_) {
+      ok = false;
+      reachable = false;
+    }
     if (!mounted) return;
-    if (!ok) {
-      _showMessage(AppText.get('loginFailed'));
+    final offline = !ok && !reachable && await iptv.hasOfflineCatalog();
+    if (!mounted) return;
+    if (!ok && !offline) {
+      _showMessage(
+        AppText.get('loginFailedNamed').replaceAll('{name}', playlist.name),
+      );
       return;
     }
     await _storage.setActivePlaylistId(playlist.id);
-    await CloudSyncService.instance.start(
+    final cloud = CloudSyncService.instance.start(
       host: playlist.host,
       port: playlist.port,
       username: playlist.username,
       password: playlist.password,
     );
+    if (offline) {
+      iptv.useOfflineSession();
+      unawaited(cloud);
+      _showMessage(
+        AppText.get('offlineCatalog').replaceAll('{name}', playlist.name),
+      );
+    } else {
+      await cloud;
+    }
     if (!mounted) return;
     await Navigator.pushReplacement(
       context,

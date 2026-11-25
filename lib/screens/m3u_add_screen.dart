@@ -9,7 +9,6 @@ import '../services/app_settings.dart';
 import '../services/m3u_parser.dart';
 import '../services/playlist_content.dart';
 import '../services/storage_service.dart';
-import '../widgets/brand_pulse_logo.dart';
 import 'm3u_list_screen.dart';
 import 'player_screen.dart';
 
@@ -107,7 +106,7 @@ class _M3uAddScreenState extends State<M3uAddScreen> {
           fileBytes = await _fileBytes(_file!);
           parsed = parseM3u(_decode(fileBytes));
         } else if (_isEditing && m3uPath.isNotEmpty) {
-          parsed = await PlaylistContent.load(widget.existing!);
+          parsed = await PlaylistContent.load(widget.existing!, curtain: false);
         } else {
           setState(() => _error = AppText.get('fileFailed'));
           return;
@@ -124,17 +123,20 @@ class _M3uAddScreenState extends State<M3uAddScreen> {
         }
         if (!_isEditing &&
             (isDirectMediaUrl(m3uUrl) ||
-                await PlaylistContent.looksLikeMedia(m3uUrl))) {
+                await PlaylistContent.looksLikeMedia(m3uUrl, curtain: false))) {
           if (!mounted) return;
           await _playDirect(m3uUrl);
           return;
         }
-        parsed = await PlaylistContent.load(SavedPlaylist(
-          id: id,
-          name: name,
-          kind: 'm3u',
-          m3uUrl: m3uUrl,
-        ));
+        parsed = await PlaylistContent.load(
+          SavedPlaylist(
+            id: id,
+            name: name,
+            kind: 'm3u',
+            m3uUrl: m3uUrl,
+          ),
+          curtain: false,
+        );
         if (!parsed.isValid) {
           setState(() => _error = AppText.get('invalidList'));
           return;
@@ -391,7 +393,14 @@ class _M3uAddScreenState extends State<M3uAddScreen> {
               onPressed: _canSave ? _save : null,
               style: context.primaryButtonStyle,
             child: _busy
-                ? const BrandPulseLogo(size: 28)
+                ? const SizedBox(
+                    height: 22,
+                    width: 22,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
                 : Text(
                       AppText.get(_isEditing
                           ? 'save'

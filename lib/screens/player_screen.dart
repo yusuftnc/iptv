@@ -11,6 +11,7 @@ import '../services/database_service.dart';
 import '../services/storage_service.dart';
 import '../services/cloud_sync_service.dart';
 import '../services/cast_service.dart';
+import '../models/cast_pick_result.dart';
 import '../services/ads_service.dart';
 import '../services/purchase_service.dart';
 import 'paywall_screen.dart';
@@ -88,6 +89,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
   int? _currentSubtitleId; // VLC track id, -1 => Kapalı
   Map<int, String> _audioTracks = {};
   int? _currentAudioId;
+  /// Yayının kendi açtığı ses parçası; TV doğrudan oynatırken de bunu çalar.
+  int? _defaultAudioId;
   Duration _currentPosition = Duration.zero;
   Duration _totalDuration = Duration.zero;
 
@@ -196,8 +199,6 @@ class _PlayerScreenState extends State<PlayerScreen> {
   // Last saved position
   Duration? _lastSavedPosition;
 
-  /// Sonraki/önceki bölüme geçerken dispose portreye zorlamasın.
-  bool _navigatingToEpisode = false;
   bool _isCasting = false;
   /// libvlc renderer: TV telefonun seçtiği sesi çalar, kontrol yerelde kalır.
   bool _vlcCasting = false;
@@ -213,6 +214,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
   StreamSubscription<Duration>? _castPositionSub;
   bool _resumingLocal = false;
   bool _stoppingCast = false;
+  /// TV'ye son yüklenen yayın; bitiş bildirimi eski bölüme ait mi ayırt edilir.
+  String? _castContentUrl;
+  bool _castSawPlaying = false;
   bool _isCastPlaying = false;
 
   @override
@@ -269,13 +273,27 @@ class _PlayerScreenState extends State<PlayerScreen> {
       if (!mounted || !_googleCastControls) return;
       final playing = status?.playerState == CastMediaPlayerState.playing ||
           status?.playerState == CastMediaPlayerState.buffering;
-      final duration = status?.mediaInformation?.duration;
+      final media = status?.mediaInformation;
+      if (playing &&
+          media != null &&
+          (media.contentId == _castContentUrl ||
+              media.contentUrl?.toString() == _castContentUrl)) {
+        _castSawPlaying = true;
+      }
+      final duration = media?.duration;
       setState(() {
         _isCastPlaying = playing;
         if (duration != null && duration > Duration.zero) {
           _totalDuration = duration;
         }
       });
+      if (_castSawPlaying &&
+          widget.contentType != 'live' &&
+          status?.playerState == CastMediaPlayerState.idle &&
+          status?.idleReason == GoogleCastMediaIdleReason.finished) {
+        _castSawPlaying = false;
+        unawaited(_onEpisodeEnded());
+      }
     });
 
     _castPositionSub = CastService.instance.playerPositionStream.listen((pos) {
@@ -298,6 +316,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _resumingLocal = true;
     try {
       if (!mounted) return;
+      if (_vlcCasting) {
+        unawaited(CastService.instance.setKeepScreenOn(false));
+      }
       if (_isCasting || _isAirPlaying) {
         setState(() {
           _isCasting = false;
@@ -383,7 +404,6 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   void _restoreExitOrientations() {
-    if (_navigatingToEpisode) return;
     SystemChrome.setPreferredOrientations([
       DeviceOrientation.portraitUp,
       DeviceOrientation.portraitDown,
@@ -905,8 +925,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
       // İzleme pozisyonu uygulama başlatılacağı pozisyonu (seekTo pozisyonunu) kaydet
       // Bunu yapmamızın sebebi onInit sırasında kullanmak yerine, daha sonra kullanabilmek
+      final castingOnTv = _googleCastControls;
       _initialSeekPosition = resumePosition;
-      _shouldSeekToInitialPosition = shouldResume;
+      _shouldSeekToInitialPosition = shouldResume && !castingOnTv;
 
       if (!_initIsCurrent(epoch)) return;
 
@@ -943,7 +964,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       // Controller'ı eğer izleme pozisyonu varsa ve bu bir film/diziyse (live değilse)
       // autoPlay:false ile başlat, böylece ilk frame'de pozisyona atlaması daha kolay olur
       final isLiveContent = widget.contentType == 'live';
-      final shouldAutoPlay = isLiveContent || !shouldResume;
+      final shouldAutoPlay = !castingOnTv && (isLiveContent || !shouldResume);
 
       _controller = VlcPlayerController.network(
         streamUrl,
@@ -954,9 +975,17 @@ class _PlayerScreenState extends State<PlayerScreen> {
       // Pozisyon güncelleme timeri başlat
       _startPositionUpdateTimer();
 
+      if (castingOnTv && _castContentUrl != streamUrl) {
+        unawaited(_loadOnConnectedTv(
+          streamUrl,
+          Duration(seconds: shouldResume ? resumePosition ?? 0 : 0),
+        ));
+      }
+
       // Controller hazır olduğunda çalışacak listener
       _controller!.addOnInitListener(() async {
         Log.d("DBG", "Debug - Video controller initialize oldu");
+        _defaultAudioId = null;
         _startTrackPreferenceWatcher();
         await _syncPreferredTracks(force: true);
 
@@ -1039,7 +1068,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   void _armPlaybackWatch() {
-    if (widget.contentType != 'live' || _hasPicture) return;
+    if (widget.contentType != 'live' || _hasPicture || _googleCastControls) {
+      return;
+    }
     _playbackWatch?.cancel();
     _awaitingPicture = true;
     _playbackWatch = Timer(const Duration(seconds: 7), () {
@@ -1064,7 +1095,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   Future<void> _retryIfNoPicture() async {
-    if (_playbackRetrying || !mounted || _hasPicture || !_awaitingPicture) {
+    if (_playbackRetrying ||
+        !mounted ||
+        _hasPicture ||
+        !_awaitingPicture ||
+        _googleCastControls) {
       return;
     }
     if (widget.contentType != 'live') return;
@@ -1212,6 +1247,13 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _subtitlePrefApplied = true;
       await _storageService.savePreferredSubtitleTrack(label);
       Log.d('DBG', 'Subtitle preference saved: $label');
+      if (_isCasting && trackId != -1 && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Altyazı TV’ye aktarılamıyor, yalnızca telefonda görünür.'),
+          ),
+        );
+      }
       _startHideControlsTimer();
     } catch (e) {
       Log.d("DBG", 'Altyazı seçilirken hata: $e');
@@ -1264,6 +1306,13 @@ class _PlayerScreenState extends State<PlayerScreen> {
       try {
         activeSpu = await _controller!.getSpuTrack();
       } catch (_) {}
+
+      if (_defaultAudioId == null &&
+          activeAudio != null &&
+          activeAudio >= 0 &&
+          audioTracks.containsKey(activeAudio)) {
+        _defaultAudioId = activeAudio;
+      }
 
       if (mounted) {
         setState(() {
@@ -1447,36 +1496,124 @@ class _PlayerScreenState extends State<PlayerScreen> {
     }
   }
 
+  /// Bölüm aynı oynatıcıda değişir; TV bağlantısı (Cast oturumu veya VLC
+  /// renderer) kopmaz.
   void _playAdjacentEpisode(int delta) {
-    if (_playlist == null || _playlistIndex == null) return;
+    if (_playlist == null || _playlistIndex == null || !mounted) return;
     final nextIndex = _playlistIndex! + delta;
     if (nextIndex < 0 || nextIndex >= _playlist!.length) return;
-    if (!mounted) return;
+
+    if (!_handledEpisodeEnd && _currentPosition.inSeconds > 0) {
+      unawaited(_updateWatchPosition());
+    }
 
     final next = _playlist![nextIndex];
+    final token = ++_zapToken;
+    _initialSeekFallbackTimer?.cancel();
 
-    // Eski ekranın dispose'u portreye çevirmesin
-    _navigatingToEpisode = true;
+    setState(() {
+      _playlistIndex = nextIndex;
+      _activeContentId = next.id;
+      _activeName = next.name;
+      _activeStreamUrl = next.streamUrl ?? '';
+      _resolvedStreamUrl =
+          _activeStreamUrl.isNotEmpty ? _activeStreamUrl : null;
+      _currentPosition = Duration.zero;
+      _totalDuration = Duration.zero;
+      _lastSavedPosition = null;
+      // Eski medya hâlâ "bitti" görünürken bitiş tekrar tetiklenmesin.
+      _handledEpisodeEnd = true;
+      _showNextEpisodeCta = false;
+      _showControls = true;
+      _hasError = false;
+      _initialSeekPosition = null;
+      _shouldSeekToInitialPosition = false;
+      _initialSeekDone = false;
+      _resumeSeekSettled = false;
+      _seekAttemptsStarted = false;
+    });
 
-    Navigator.of(context).pushReplacement(
-      PageRouteBuilder(
-        pageBuilder: (context, animation, secondaryAnimation) => PlayerScreen(
-          contentId: next.id,
-          historyId: _historyId,
-          streamUrl: next.streamUrl ?? '',
-          contentType: 'series',
-          name: next.name,
-          streamIcon: _activeIcon,
-          playlist: _playlist,
-          playlistIndex: nextIndex,
-          lockLandscape: _isFullScreen,
-        ),
-        transitionsBuilder: (context, animation, secondaryAnimation, child) {
-          return FadeTransition(opacity: animation, child: child);
-        },
-        transitionDuration: const Duration(milliseconds: 150),
-      ),
-    );
+    final pending = _zapChain.catchError((Object _) {}).then((_) async {
+      if (!mounted || token != _zapToken) return;
+      var url = _activeStreamUrl;
+      if (url.isEmpty) {
+        try {
+          url = await _iptvService.getStreamUrl(
+                streamId: next.id,
+                streamType: 'series',
+              ) ??
+              '';
+        } catch (_) {
+          url = '';
+        }
+      }
+      if (!mounted || token != _zapToken) return;
+      if (url.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Bölüm açılamadı')),
+        );
+        return;
+      }
+      _activeStreamUrl = url;
+      _resolvedStreamUrl = url;
+
+      final controller = _controller;
+      if (controller == null || !controller.value.isInitialized) {
+        _handledEpisodeEnd = false;
+        await _initializePlayer();
+      } else {
+        _playerEpoch++;
+        final castingOnTv = _googleCastControls;
+        try {
+          _defaultAudioId = null;
+          await controller.setMediaFromNetwork(url, autoPlay: !castingOnTv);
+          for (var i = 0; controller.value.isEnded && i < 20; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 250));
+          }
+          if (!mounted || token != _zapToken) return;
+          _handledEpisodeEnd = false;
+          _audioPrefApplied = false;
+          _subtitlePrefApplied = false;
+          _startTrackPreferenceWatcher();
+          final vlcDeviceId = _vlcCastDeviceId;
+          if (castingOnTv) {
+            await _loadOnConnectedTv(url, Duration.zero);
+          } else if (_vlcCasting && vlcDeviceId != null) {
+            unawaited(_refreshVlcCastAudio(controller, vlcDeviceId, token));
+          }
+        } catch (e) {
+          Log.d('DBG', 'Bölüm geçişi oynatıcıda değişmedi: $e');
+          if (!mounted || token != _zapToken) return;
+          _handledEpisodeEnd = false;
+          await _initializePlayer();
+        }
+      }
+
+      if (!mounted || token != _zapToken) return;
+      _addToWatchHistory();
+      if (widget.allowFavorite) unawaited(_checkIfFavorite());
+    });
+    _zapChain = pending;
+  }
+
+  /// VLC renderer yeni bölümde önce varsayılan sesle başlar; seçili ses
+  /// farklıysa TV'ye giden akış o sesle yeniden kurulur.
+  Future<void> _refreshVlcCastAudio(
+    VlcPlayerController controller,
+    String deviceId,
+    int token,
+  ) async {
+    for (var i = 0; !_audioPrefApplied && i < 20; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      if (!mounted || token != _zapToken || _controller != controller) return;
+    }
+    if (!_vlcCasting || _vlcCastDeviceId != deviceId) return;
+    if (!_audioDiffersFromDefault) return;
+    try {
+      await controller.castToRenderer(deviceId);
+    } catch (e) {
+      Log.d('Cast', 'vlc audio refresh: $e');
+    }
   }
 
   /// Adresin içindeki yayın kimliğini değiştirir. Zap'ta yeni istek açılmaz.
@@ -1578,9 +1715,17 @@ class _PlayerScreenState extends State<PlayerScreen> {
       if (controller != null && controller.value.isInitialized) {
         _playerEpoch++;
         try {
-          await controller.setMediaFromNetwork(playUrl, autoPlay: true);
+          _defaultAudioId = null;
+          final castingOnTv = _googleCastControls;
+          await controller.setMediaFromNetwork(
+            playUrl,
+            autoPlay: !castingOnTv,
+          );
           _audioPrefApplied = false;
           _subtitlePrefApplied = false;
+          if (castingOnTv) {
+            await _loadOnConnectedTv(playUrl, Duration.zero);
+          }
         } catch (e) {
           Log.d('DBG', 'Kanal geçişi oynatıcıda değişmedi: $e');
           if (!mounted || token != _zapToken) return;
@@ -1637,6 +1782,170 @@ class _PlayerScreenState extends State<PlayerScreen> {
     await _waitForPopupToClose();
     if (!mounted) return;
 
+    await _syncPreferredTracks();
+    if (!mounted) return;
+
+    if (!CastService.instance.isSupported) {
+      await _castViaPhone(controller);
+      return;
+    }
+    if (_audioDiffersFromDefault) {
+      final accepted = await _confirmPhoneRelay();
+      if (!accepted || !mounted) return;
+      await _castViaPhone(controller);
+      return;
+    }
+    await _castDirect(controller);
+  }
+
+  /// Yayında birden çok ses varsa ve seçili olan varsayılan değilse true.
+  bool get _audioDiffersFromDefault {
+    final ids = _audioTracks.keys.where((id) => id >= 0).toList()..sort();
+    if (ids.length < 2) return false;
+    final current = _currentAudioId;
+    if (current == null || current < 0) return false;
+    return current != (_defaultAudioId ?? ids.first);
+  }
+
+  Future<bool> _confirmPhoneRelay() async {
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Telefon üzerinden aktarılacak'),
+        content: Text(
+          'Yayın sesi değiştirildiği için görüntü TV’ye telefon '
+          'üzerinden aktarılacak. Yansıtma sürerken uygulama açık kalmalı, '
+          'telefonu kilitlemeyin; ekran kendiliğinden kapanmayacak.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Vazgeç'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Devam'),
+          ),
+        ],
+      ),
+    );
+    return result ?? false;
+  }
+
+  /// TV yayını URL'den kendisi çeker; telefon yalnızca kumanda olur.
+  Future<void> _castDirect(VlcPlayerController controller) async {
+    final url = _streamUrlForStorage;
+    if (url.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Yansıtılacak yayın henüz hazır değil')),
+      );
+      return;
+    }
+
+    final pick = await showCastDevicePicker(context);
+    if (pick is! CastPickGoogleCast || !mounted) return;
+    final device = pick.device;
+
+    try {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('${device.friendlyName} bağlanıyor…')),
+      );
+
+      _castContentUrl = url;
+      _castSawPlaying = false;
+      await CastService.instance.connectAndPlay(
+        device: device,
+        streamUrl: url,
+        title: _activeName,
+        contentType: widget.contentType,
+        imageUrl: _activeIcon,
+        position: _currentPosition,
+      );
+
+      try {
+        await controller.pause();
+      } catch (_) {}
+
+      if (!mounted) return;
+      setState(() {
+        _isAirPlaying = false;
+        _isCasting = true;
+        _vlcCasting = false;
+        _isCastPlaying = true;
+        _showControls = true;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('${device.friendlyName} üzerinde oynatılıyor'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    } catch (e) {
+      Log.d('Cast', 'direct cast error: $e');
+      try {
+        await CastService.instance.disconnect();
+      } catch (_) {}
+      if (!mounted) return;
+      setState(() => _isCasting = false);
+      final viaPhone = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('TV yayını açamadı'),
+          content: Text(
+            '$e\n\nGörüntü telefon üzerinden aktarılarak denensin mi? '
+            'Bu durumda uygulama açık kalmalı.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Vazgeç'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Telefondan aktar'),
+            ),
+          ],
+        ),
+      );
+      if (viaPhone == true && mounted) {
+        await _resumeLocalAudioAfterCast();
+        if (mounted) await _castViaPhone(controller);
+      } else if (mounted) {
+        await _resumeLocalAudioAfterCast();
+      }
+    }
+  }
+
+  /// Bölüm/kanal değişti, TV oturumu açık: yeni yayın TV'ye yüklenir.
+  Future<void> _loadOnConnectedTv(String url, Duration position) async {
+    _castContentUrl = url;
+    _castSawPlaying = false;
+    try {
+      await _controller?.pause();
+    } catch (_) {}
+    try {
+      await CastService.instance.connectAndPlay(
+        streamUrl: url,
+        title: _activeName,
+        contentType: widget.contentType,
+        imageUrl: _activeIcon,
+        position: position,
+      );
+    } catch (e) {
+      Log.d('Cast', 'continue cast: $e');
+      if (!mounted || _castContentUrl != url || !_googleCastControls) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('TV yeni yayını açamadı, telefonda devam ediliyor: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      await _teardownRemotePlayback();
+    }
+  }
+
+  /// libvlc renderer: akış telefondan geçer, seçili ses TV'ye gider.
+  Future<void> _castViaPhone(VlcPlayerController controller) async {
     final pick = await showVlcRendererPicker(context, controller);
     if (pick == null || !mounted) return;
 
@@ -1646,6 +1955,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       );
 
       await controller.castToRenderer(pick.id);
+      unawaited(CastService.instance.setKeepScreenOn(true));
 
       if (!mounted) return;
       setState(() {
@@ -1684,7 +1994,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     }
   }
 
-  Future<void> _resumeLocalAudioAfterCast() async {
+  Future<void> _resumeLocalAudioAfterCast({Duration? resumeAt}) async {
     await CastService.instance.restoreLocalAudio();
     final controller = _controller;
     if (controller == null) return;
@@ -1699,6 +2009,16 @@ class _PlayerScreenState extends State<PlayerScreen> {
         await controller.play();
       } catch (_) {}
     }
+    if (resumeAt != null &&
+        widget.contentType != 'live' &&
+        resumeAt.inSeconds > 5) {
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      try {
+        await _controller?.seekTo(resumeAt);
+      } catch (e) {
+        Log.d('Cast', 'local seek after cast: $e');
+      }
+    }
   }
 
   Future<void> _stopCasting() async {
@@ -1710,7 +2030,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
     final wasVlcCast = _vlcCasting;
     final wasGoogleCast = _googleCastControls;
     final wasAirPlay = _isAirPlaying;
+    final tvPosition = _currentPosition;
     if (wasVlcCast) {
+      unawaited(CastService.instance.setKeepScreenOn(false));
       final controller = _controller;
       try {
         await controller?.castToRenderer('');
@@ -1744,6 +2066,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _isCastPlaying = false;
       _showControls = true;
     });
+    _castContentUrl = null;
     await WidgetsBinding.instance.endOfFrame;
     if (wasAirPlay) {
       await Future<void>.delayed(const Duration(milliseconds: 250));
@@ -1751,7 +2074,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
         await _initializePlayer();
       }
     } else if (wasGoogleCast && !wasVlcCast) {
-      await _resumeLocalAudioAfterCast();
+      await _resumeLocalAudioAfterCast(resumeAt: tvPosition);
     } else if (!wasVlcCast) {
       try {
         await _controller?.play();
@@ -2052,11 +2375,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _castMediaSub?.cancel();
     _castPositionSub?.cancel();
     if (_vlcCasting) {
+      unawaited(CastService.instance.setKeepScreenOn(false));
       final controller = _controller;
       if (controller != null) {
         unawaited(controller.castToRenderer(''));
       }
-    } else if (!_navigatingToEpisode && CastService.instance.isConnected) {
+    } else if (CastService.instance.isConnected) {
       unawaited(CastService.instance.disconnect());
     } else {
       unawaited(CastService.instance.stopDiscovery());
@@ -2082,7 +2406,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   Widget build(BuildContext context) {
     return PopScope(
       onPopInvoked: (didPop) async {
-        if (!_navigatingToEpisode && CastService.instance.isConnected) {
+        if (CastService.instance.isConnected) {
           await CastService.instance.disconnect();
         }
         if (_controller != null) {

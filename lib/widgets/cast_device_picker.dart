@@ -132,7 +132,7 @@ Future<CastPickResult?> showCastDevicePicker(BuildContext context) async {
                 ),
                 const SizedBox(height: 12),
                 Expanded(
-                  child: _buildDeviceList(cast),
+                  child: _GoogleCastDeviceList(cast: cast),
                 ),
               ],
             ),
@@ -148,7 +148,37 @@ Future<CastPickResult?> showCastDevicePicker(BuildContext context) async {
   return result;
 }
 
-Widget _buildDeviceList(CastService cast) {
+/// Cihazlar bulunma sırasıyla alt alta dizilir; mevcutların yeri değişmez.
+class _GoogleCastDeviceList extends StatefulWidget {
+  final CastService cast;
+  const _GoogleCastDeviceList({required this.cast});
+
+  @override
+  State<_GoogleCastDeviceList> createState() => _GoogleCastDeviceListState();
+}
+
+class _GoogleCastDeviceListState extends State<_GoogleCastDeviceList> {
+  final List<String> _order = [];
+
+  List<GoogleCastDevice> _ordered(List<GoogleCastDevice> devices) {
+    for (final d in devices) {
+      if (!_order.contains(d.deviceID)) _order.add(d.deviceID);
+    }
+    final byId = {for (final d in devices) d.deviceID: d};
+    return [
+      for (final id in _order)
+        if (byId[id] != null) byId[id]!,
+    ];
+  }
+
+  @override
+  Widget build(BuildContext context) => _buildDeviceList(widget.cast, _ordered);
+}
+
+Widget _buildDeviceList(
+  CastService cast,
+  List<GoogleCastDevice> Function(List<GoogleCastDevice>) order,
+) {
   if (!cast.isSupported) {
     return const Center(
       child: Text(
@@ -163,7 +193,7 @@ Widget _buildDeviceList(CastService cast) {
     stream: cast.devicesStream,
     initialData: cast.devices,
     builder: (context, snapshot) {
-      final devices = snapshot.data ?? <GoogleCastDevice>[];
+      final devices = order(snapshot.data ?? const <GoogleCastDevice>[]);
       if (devices.isEmpty) {
         return const Center(
           child: Column(
@@ -273,6 +303,8 @@ class _VlcRendererPickerBody extends StatefulWidget {
 
 class _VlcRendererPickerBodyState extends State<_VlcRendererPickerBody> {
   Map<String, String> _devices = {};
+  /// Bulunma sırası; native taraf sırasız map döner.
+  final List<String> _order = [];
   Timer? _poll;
 
   @override
@@ -306,7 +338,12 @@ class _VlcRendererPickerBodyState extends State<_VlcRendererPickerBody> {
     try {
       final found = await widget.controller.getRendererDevices();
       if (!mounted) return;
-      setState(() => _devices = found);
+      setState(() {
+        _devices = found;
+        for (final id in found.keys) {
+          if (!_order.contains(id)) _order.add(id);
+        }
+      });
     } catch (e) {
       Log.d('Cast', 'vlc devices: $e');
     }
@@ -321,7 +358,10 @@ class _VlcRendererPickerBodyState extends State<_VlcRendererPickerBody> {
 
   @override
   Widget build(BuildContext context) {
-    final entries = _devices.entries.toList();
+    final entries = [
+      for (final id in _order)
+        if (_devices.containsKey(id)) MapEntry(id, _devices[id]!),
+    ];
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
       child: Column(

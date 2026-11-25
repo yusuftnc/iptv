@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -6,6 +7,7 @@ import '../models/movie_details.dart';
 import 'package:flutter/foundation.dart';
 import '../utils/logger.dart';
 import '../widgets/app_loading_gate.dart';
+import 'catalog_store.dart';
 
 class IptvService {
   String? _host;
@@ -17,6 +19,9 @@ class IptvService {
   Map<String, dynamic>? _userInfo;
   bool _isLoggedIn = false;
   late final Dio _dio;
+
+  /// [CatalogStore] klasörü; sunucu + kullanıcıya göre.
+  String? _profile;
 
   // Arama geçmişi için anahtar
   static const String _searchHistoryKey = 'search_history';
@@ -153,6 +158,7 @@ class IptvService {
     _username = username;
     _password = password;
     _serverUrl = normalizeServerBaseUrl(_host!, _port!);
+    _profile = CatalogStore.profileFor(_serverUrl!, username);
 
     // Önbelleği temizle (yeni giriş yapıldığında)
     _formatCache.clear();
@@ -167,6 +173,28 @@ class IptvService {
 
   /// Menüden Yenile: 10 dk katalog önbelleğini at, ağa yeniden çık.
   void dropCatalogCache() => _dropCatalog();
+
+  /// Sunucuya ulaşılamazken açılabilecek kayıtlı katalog var mı.
+  Future<bool> hasOfflineCatalog() async {
+    final profile = _profile;
+    return profile != null && await CatalogStore.instance.hasAny(profile);
+  }
+
+  /// Giriş ağ yüzünden olmadı ama kayıtlı katalog var: ekranlar ondan dolar,
+  /// internet gelince istekler kendiliğinden sunucudan döner.
+  void useOfflineSession() => _isLoggedIn = true;
+
+  void _persist(String key, Object? data) {
+    final profile = _profile;
+    if (profile == null) return;
+    unawaited(CatalogStore.instance.save(profile, key, data));
+  }
+
+  Future<Object?> _restore(String key) async {
+    final profile = _profile;
+    if (profile == null) return null;
+    return CatalogStore.instance.load(profile, key);
+  }
 
   List<Map<String, dynamic>>? _fresh(String key) {
     final snapshot = _catalogCache[key];
@@ -199,6 +227,7 @@ class IptvService {
         final items = await load();
         if (epoch == _catalogEpoch) {
           _catalogCache[key] = _CatalogSnapshot(items, DateTime.now());
+          _persist(key, items);
         }
         return items;
       } catch (e) {
@@ -206,6 +235,14 @@ class IptvService {
         if (epoch == _catalogEpoch) {
           final stale = _catalogCache[key];
           if (stale != null) return stale.items;
+        }
+        // Diskten gelen bellekte taze sayılmaz; sonraki istek yine sunucuyu dener.
+        final saved = await _restore(key);
+        if (saved is List) {
+          return saved
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
         }
         return <Map<String, dynamic>>[];
       } finally {
@@ -300,24 +337,32 @@ class IptvService {
     });
   }
 
-  Future<bool> login() async {
+  /// [timeout] verilirse istek o süre sonunda iptal edilir (bağlanma dahil).
+  /// [curtain] false: çağıran ekran kendi göstergesini (buton çemberi) çizer.
+  Future<bool> login({Duration? timeout, bool curtain = true}) async {
+    final cancelToken = timeout == null ? null : CancelToken();
+    final cancelTimer = timeout == null
+        ? null
+        : Timer(timeout, () => cancelToken!.cancel('timeout'));
     try {
       Log.d('DBG', 'Debug - Attempting login with URL: $_serverUrl');
-      final response = await AppLoadingGate.whileBusy(
-        () => _dio.get(
-          '$_serverUrl/player_api.php',
-          queryParameters: {'username': _username, 'password': _password},
-          options: Options(
-            headers: {
-              'User-Agent': 'Mozilla/5.0',
-              'Accept': 'application/json',
-            },
-            validateStatus: (status) => status! < 500,
-            receiveTimeout: const Duration(seconds: 30),
-            sendTimeout: const Duration(seconds: 30),
-          ),
-        ),
-      );
+      Future<Response<dynamic>> request() => _dio.get(
+            '$_serverUrl/player_api.php',
+            queryParameters: {'username': _username, 'password': _password},
+            cancelToken: cancelToken,
+            options: Options(
+              headers: {
+                'User-Agent': 'Mozilla/5.0',
+                'Accept': 'application/json',
+              },
+              validateStatus: (status) => status! < 500,
+              receiveTimeout: const Duration(seconds: 30),
+              sendTimeout: const Duration(seconds: 30),
+            ),
+          );
+      final response = curtain
+          ? await AppLoadingGate.whileBusy(request)
+          : await request();
 
       if (kDebugMode)
         Log.d("DBG", 'Debug - Login response status: ${response.statusCode}');
@@ -349,7 +394,8 @@ class IptvService {
         Log.d("DBG", 'Debug - DioException response: ${e.response?.data}');
 
       if (e.type == DioExceptionType.connectionTimeout ||
-          e.type == DioExceptionType.receiveTimeout) {
+          e.type == DioExceptionType.receiveTimeout ||
+          e.type == DioExceptionType.cancel) {
         throw Exception(
           'Bağlantı zaman aşımına uğradı. Lütfen internet bağlantınızı kontrol edin.',
         );
@@ -362,6 +408,8 @@ class IptvService {
     } catch (e) {
       Log.d('DBG', 'Debug - Unexpected login error: $e');
       throw Exception('Beklenmeyen bir hata oluştu: $e');
+    } finally {
+      cancelTimer?.cancel();
     }
   }
 
@@ -690,58 +738,66 @@ class IptvService {
         throw Exception('User not logged in');
       }
 
-      final response = await AppLoadingGate.whileBusy(
-        () => _dio.get(
-          '$_serverUrl/player_api.php',
-          queryParameters: {
-            'username': _username,
-            'password': _password,
-            'action': 'get_series_info',
-            'series_id': seriesId,
-          },
-        ),
-      );
+      final cacheKey = 'series_info:$seriesId';
+      Map<String, dynamic> root;
+      try {
+        final response = await AppLoadingGate.whileBusy(
+          () => _dio.get(
+            '$_serverUrl/player_api.php',
+            queryParameters: {
+              'username': _username,
+              'password': _password,
+              'action': 'get_series_info',
+              'series_id': seriesId,
+            },
+          ),
+        );
 
-      Log.d("DBG", 'Debug - Response status: ${response.statusCode}');
-      Log.d("DBG", 'Debug - HAM API YANITI:');
-      Log.d("DBG", response.data.toString());
+        Log.d("DBG", 'Debug - Response status: ${response.statusCode}');
+        Log.d("DBG", 'Debug - HAM API YANITI:');
+        Log.d("DBG", response.data.toString());
 
-      if (response.statusCode == 200) {
-        final root = _asStringKeyedMap(response.data);
-
-        final info = _asStringKeyedMap(root['info']);
-        dynamic backdrop = info['backdrop_path'];
-        if (backdrop is! List) {
-          backdrop = [];
+        if (response.statusCode != 200) {
+          throw Exception('Failed to get series info: ${response.statusCode}');
         }
-
-        // info bazen Map değil veya hatalı series_id ile boş döner; List üzerinde
-        // ['plot'] ile indekslemek "String is not a subtype of int" hatasına yol açar.
-        final seriesInfo = {
-          'name': info['name'] ?? '',
-          'plot': info['plot'] ?? '',
-          'cast': info['cast'] ?? '',
-          'director': info['director'] ?? '',
-          'genre': info['genre'] ?? '',
-          'releaseDate': info['releaseDate'] ?? '',
-          'rating': info['rating'] ?? '',
-          'rating_5based': info['rating_5based'] ?? 0,
-          'cover': info['cover'] ?? '',
-          'banner': info['banner'] ?? '',
-          'backdrop_path': backdrop,
-          'youtube_trailer': info['youtube_trailer'] ?? '',
-          'episode_run_time': info['episode_run_time'] ?? '',
-          'seasons': root['seasons'] ?? [],
-          'episodes': root['episodes'] ?? {},
-        };
-
-        Log.d("DBG", 'Debug - İşlenmiş dizi bilgileri:');
-        Log.d("DBG", seriesInfo.toString());
-
-        return seriesInfo;
-      } else {
-        throw Exception('Failed to get series info: ${response.statusCode}');
+        root = _asStringKeyedMap(response.data);
+        _persist(cacheKey, root);
+      } catch (e) {
+        final saved = await _restore(cacheKey);
+        if (saved is! Map) rethrow;
+        root = _asStringKeyedMap(saved);
       }
+
+      final info = _asStringKeyedMap(root['info']);
+      dynamic backdrop = info['backdrop_path'];
+      if (backdrop is! List) {
+        backdrop = [];
+      }
+
+      // info bazen Map değil veya hatalı series_id ile boş döner; List üzerinde
+      // ['plot'] ile indekslemek "String is not a subtype of int" hatasına yol açar.
+      final seriesInfo = {
+        'name': info['name'] ?? '',
+        'plot': info['plot'] ?? '',
+        'cast': info['cast'] ?? '',
+        'director': info['director'] ?? '',
+        'genre': info['genre'] ?? '',
+        'releaseDate': info['releaseDate'] ?? '',
+        'rating': info['rating'] ?? '',
+        'rating_5based': info['rating_5based'] ?? 0,
+        'cover': info['cover'] ?? '',
+        'banner': info['banner'] ?? '',
+        'backdrop_path': backdrop,
+        'youtube_trailer': info['youtube_trailer'] ?? '',
+        'episode_run_time': info['episode_run_time'] ?? '',
+        'seasons': root['seasons'] ?? [],
+        'episodes': root['episodes'] ?? {},
+      };
+
+      Log.d("DBG", 'Debug - İşlenmiş dizi bilgileri:');
+      Log.d("DBG", seriesInfo.toString());
+
+      return seriesInfo;
     } catch (e) {
       Log.d("DBG", 'Error getting series info: $e');
       rethrow;
@@ -751,24 +807,30 @@ class IptvService {
   // Film detaylarını getir
   Future<MovieDetails> getMovieInfo(String movieId) async {
     return AppLoadingGate.whileBusy(() async {
-      final url = Uri.parse('$_serverUrl/player_api.php');
-      final response = await _httpGet(
-        url.replace(
-          queryParameters: {
-            'username': _username,
-            'password': _password,
-            'action': 'get_vod_info',
-            'vod_id': movieId,
-          },
-        ),
-      );
-
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        return MovieDetails.fromJson(data);
-      } else {
-        throw Exception('Film bilgileri alınamadı');
+      final cacheKey = 'vod_info:$movieId';
+      dynamic data;
+      try {
+        final url = Uri.parse('$_serverUrl/player_api.php');
+        final response = await _httpGet(
+          url.replace(
+            queryParameters: {
+              'username': _username,
+              'password': _password,
+              'action': 'get_vod_info',
+              'vod_id': movieId,
+            },
+          ),
+        );
+        if (response.statusCode != 200) {
+          throw Exception('Film bilgileri alınamadı');
+        }
+        data = json.decode(response.body);
+        _persist(cacheKey, data);
+      } catch (e) {
+        data = await _restore(cacheKey);
+        if (data == null) rethrow;
       }
+      return MovieDetails.fromJson(_asStringKeyedMap(data));
     });
   }
 
@@ -794,32 +856,41 @@ class IptvService {
             "DBG",
             'Debug - Request URL: ${uri.toString().replaceAll(_password!, '****')}',
           );
-        final response = await _httpGet(uri);
-        Log.d('DBG', 'Debug - Response status: ${response.statusCode}');
-        Log.d('DBG', 'Debug - Response headers: ${response.headers}');
-        Log.d('DBG', 'Debug - Response body: ${response.body}');
-
-        if (response.statusCode == 200) {
-          final data = json.decode(response.body);
-          if (data is Map<String, dynamic> && data['episodes'] != null) {
-            final episodes = data['episodes'] as Map<String, dynamic>;
-            final result = <String, List<Map<String, dynamic>>>{};
-
-            episodes.forEach((season, seasonEpisodes) {
-              if (seasonEpisodes is! List) {
-                return;
-              }
-              final episodeList = <Map<String, dynamic>>[];
-              for (var i = 0; i < seasonEpisodes.length; i++) {
-                episodeList.add(
-                  _normalizeXtreamEpisode(seasonEpisodes[i], season, i + 1),
-                );
-              }
-              result[season] = episodeList;
-            });
-
-            return result;
+        final cacheKey = 'series_info:$seriesId';
+        dynamic data;
+        try {
+          final response = await _httpGet(uri);
+          Log.d('DBG', 'Debug - Response status: ${response.statusCode}');
+          Log.d('DBG', 'Debug - Response headers: ${response.headers}');
+          Log.d('DBG', 'Debug - Response body: ${response.body}');
+          if (response.statusCode != 200) {
+            throw Exception('status ${response.statusCode}');
           }
+          data = json.decode(response.body);
+          if (data is Map) _persist(cacheKey, data);
+        } catch (e) {
+          data = await _restore(cacheKey);
+          if (data == null) rethrow;
+        }
+
+        if (data is Map<String, dynamic> && data['episodes'] != null) {
+          final episodes = data['episodes'] as Map<String, dynamic>;
+          final result = <String, List<Map<String, dynamic>>>{};
+
+          episodes.forEach((season, seasonEpisodes) {
+            if (seasonEpisodes is! List) {
+              return;
+            }
+            final episodeList = <Map<String, dynamic>>[];
+            for (var i = 0; i < seasonEpisodes.length; i++) {
+              episodeList.add(
+                _normalizeXtreamEpisode(seasonEpisodes[i], season, i + 1),
+              );
+            }
+            result[season] = episodeList;
+          });
+
+          return result;
         }
         return {};
       } catch (e) {

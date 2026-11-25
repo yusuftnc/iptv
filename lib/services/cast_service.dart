@@ -149,8 +149,9 @@ class CastService {
     } catch (_) {}
   }
 
+  /// [device] null ise mevcut bağlı oturuma yükler (bölüm / kanal geçişi).
   Future<void> connectAndPlay({
-    required GoogleCastDevice device,
+    GoogleCastDevice? device,
     required String streamUrl,
     required String title,
     String contentType = 'movie',
@@ -207,7 +208,7 @@ class CastService {
   }
 
   Future<void> _connectAndLoad({
-    required GoogleCastDevice device,
+    required GoogleCastDevice? device,
     required Uri uri,
     required String streamUrl,
     required String title,
@@ -221,6 +222,9 @@ class CastService {
         GoogleCastConnectState.connected;
 
     if (!alreadyConnected) {
+      if (device == null) {
+        throw Exception('TV bağlantısı kesildi');
+      }
       Log.d('Cast', 'Connecting to ${device.friendlyName} (try $attempt)…');
       await GoogleCastSessionManager.instance.startSessionWithDevice(device);
       await _waitUntilConnected();
@@ -272,7 +276,7 @@ class CastService {
       timeout: Duration(seconds: attempt == 1 ? 12 : 18),
     );
 
-    Log.d('Cast', 'Playing on ${device.friendlyName}');
+    Log.d('Cast', 'Playing on ${device?.friendlyName ?? 'connected TV'}');
 
     await _applyPreferredAudio(preferredAudioLabel);
   }
@@ -421,6 +425,17 @@ class CastService {
       await _playbackChannel.invokeMethod<void>('restorePlaybackAudio');
     } catch (e) {
       Log.d('Cast', 'restore audio: $e');
+    }
+  }
+
+  /// Telefon üzerinden yansıtmada ekran kapanırsa uygulama arka plana düşer
+  /// ve TV'ye giden akış durur.
+  Future<void> setKeepScreenOn(bool on) async {
+    if (kIsWeb || !(Platform.isAndroid || Platform.isIOS)) return;
+    try {
+      await _playbackChannel.invokeMethod<void>('setKeepScreenOn', {'on': on});
+    } catch (e) {
+      Log.d('Cast', 'keep screen on: $e');
     }
   }
 

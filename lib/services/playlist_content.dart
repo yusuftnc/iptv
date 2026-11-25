@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -6,12 +7,18 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/saved_playlist.dart';
 import '../widgets/app_loading_gate.dart';
+import 'catalog_store.dart';
+import 'iptv_service.dart';
 import 'm3u_parser.dart';
 
 class PlaylistContent {
-  static Future<M3uParseResult> load(SavedPlaylist playlist) async {
+  /// [curtain] false: çağıran ekran kendi göstergesini (buton çemberi) çizer.
+  static Future<M3uParseResult> load(
+    SavedPlaylist playlist, {
+    bool curtain = true,
+  }) async {
     if (playlist.isRemoteM3u) {
-      return parseM3u(await _download(playlist.m3uUrl));
+      return parseM3u(await _download(playlist.m3uUrl, curtain: curtain));
     }
     return parseM3u(await _readLocal(playlist));
   }
@@ -33,17 +40,31 @@ class PlaylistContent {
         await file.delete();
       }
     }
+    if (playlist.isRemoteM3u) {
+      await CatalogStore.instance
+          .remove(CatalogStore.m3uProfile, 'm3u:${playlist.m3uUrl}');
+    } else if (playlist.isXtream) {
+      try {
+        final server =
+            IptvService.normalizeServerBaseUrl(playlist.host, playlist.port);
+        await CatalogStore.instance.deleteProfile(
+          CatalogStore.profileFor(server, playlist.username),
+        );
+      } catch (_) {}
+    }
   }
 
-  static Future<bool> looksLikeMedia(String url) async {
+  static Future<bool> looksLikeMedia(String url, {bool curtain = true}) async {
+    Future<bool> check() async {
+      final response = await http
+          .head(Uri.parse(url), headers: const {'User-Agent': 'SUTU Player'})
+          .timeout(const Duration(seconds: 15));
+      final type = (response.headers['content-type'] ?? '').toLowerCase();
+      return type.startsWith('video/') || type.startsWith('audio/');
+    }
+
     try {
-      return await AppLoadingGate.whileBusy(() async {
-        final response = await http
-            .head(Uri.parse(url), headers: const {'User-Agent': 'SUTU Player'})
-            .timeout(const Duration(seconds: 15));
-        final type = (response.headers['content-type'] ?? '').toLowerCase();
-        return type.startsWith('video/') || type.startsWith('audio/');
-      });
+      return curtain ? await AppLoadingGate.whileBusy(check) : await check();
     } catch (_) {
       return false;
     }
@@ -92,18 +113,28 @@ class PlaylistContent {
     return paths.toSet().toList();
   }
 
-  static Future<String> _download(String url) async {
-    final response = await AppLoadingGate.whileBusy(
-      () => http
-          .get(
-            Uri.parse(url),
-            headers: const {'User-Agent': 'SUTU Player'},
-          )
-          .timeout(const Duration(seconds: 20)),
-    );
-    if (response.statusCode != 200) {
-      throw StateError('Liste alınamadı (${response.statusCode})');
+  static Future<String> _download(String url, {bool curtain = true}) async {
+    Future<http.Response> fetch() => http
+        .get(
+          Uri.parse(url),
+          headers: const {'User-Agent': 'SUTU Player'},
+        )
+        .timeout(const Duration(seconds: 20));
+    final cacheKey = 'm3u:$url';
+    try {
+      final response =
+          curtain ? await AppLoadingGate.whileBusy(fetch) : await fetch();
+      if (response.statusCode != 200) {
+        throw StateError('Liste alınamadı (${response.statusCode})');
+      }
+      unawaited(CatalogStore.instance
+          .save(CatalogStore.m3uProfile, cacheKey, response.body));
+      return response.body;
+    } catch (e) {
+      final saved =
+          await CatalogStore.instance.load(CatalogStore.m3uProfile, cacheKey);
+      if (saved is String && saved.isNotEmpty) return saved;
+      rethrow;
     }
-    return response.body;
   }
 }

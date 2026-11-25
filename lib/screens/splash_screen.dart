@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import '../models/saved_playlist.dart';
+import '../services/app_settings.dart';
 import '../services/cloud_sync_service.dart';
 import '../services/iptv_service.dart';
 import '../services/m3u_parser.dart';
@@ -50,6 +53,13 @@ class _SplashScreenState extends State<SplashScreen> {
       final opened = await _openXtream(active);
       if (!mounted) return;
       if (opened) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            AppText.get('loginFailedNamed').replaceAll('{name}', active.name),
+          ),
+        ),
+      );
     } else if (active != null) {
       final opened = await _openM3u(active);
       if (!mounted) return;
@@ -67,8 +77,36 @@ class _SplashScreenState extends State<SplashScreen> {
       username: playlist.username,
       password: playlist.password,
     );
-    final ok = await iptv.login();
-    if (!ok || !mounted) return false;
+    bool ok;
+    var reachable = true;
+    try {
+      ok = await iptv.login(timeout: const Duration(seconds: 15));
+    } catch (_) {
+      ok = false;
+      reachable = false;
+    }
+    if (!mounted) return false;
+    if (!ok) {
+      if (reachable || !await iptv.hasOfflineCatalog() || !mounted) {
+        return false;
+      }
+      iptv.useOfflineSession();
+      unawaited(CloudSyncService.instance.start(
+        host: playlist.host,
+        port: playlist.port,
+        username: playlist.username,
+        password: playlist.password,
+      ));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            AppText.get('offlineCatalog').replaceAll('{name}', playlist.name),
+          ),
+        ),
+      );
+      _go(const HomeScreen());
+      return true;
+    }
     await CloudSyncService.instance.start(
       host: playlist.host,
       port: playlist.port,
