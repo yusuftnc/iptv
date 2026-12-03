@@ -7,7 +7,11 @@ class BrandLoadingCurtain extends StatelessWidget {
   const BrandLoadingCurtain({
     super.key,
     this.opaque = false,
+    this.showLogo = true,
   });
+
+  /// Kökteki [AppLoadingOverlay] zaten logo çiziyorsa false: iki logo üst üste binmesin.
+  final bool showLogo;
 
   /// Splash gibi arkada içerik yoksa hafif dolgu; HTTP overlay'de false.
   final bool opaque;
@@ -27,7 +31,7 @@ class BrandLoadingCurtain extends StatelessWidget {
             color: dark ? const Color(0xFF1C1C1E) : const Color(0xFFF2F2F7),
           ),
         ColoredBox(color: veil),
-        const Center(child: BrandPulseLogo(size: 84)),
+        if (showLogo) const Center(child: BrandPulseLogo(size: 84)),
       ],
     );
   }

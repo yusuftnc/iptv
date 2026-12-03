@@ -24,7 +24,7 @@ class PurchaseService extends ChangeNotifier {
   List<Package> packages = const [];
   String? loadError;
 
-  /// Drawer'daki gizli long-press ile açılır; mağaza anahtarı / entitlement aramaz.
+  /// Drawer'da Yenile'nin altındaki boşluğa 3 kez sağa kaydırınca açılır; mağaza anahtarı / entitlement aramaz.
   bool _localUnlock = false;
 
   Future<void> start() async {

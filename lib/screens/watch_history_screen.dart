@@ -103,9 +103,14 @@ class _WatchHistoryScreenState extends State<WatchHistoryScreen>
     }
   }
 
-  Future<void> _removeFromHistory(String contentId) async {
-    await _databaseService.removeFromWatchHistory(contentId);
-    _loadWatchHistory();
+  Future<void> _removeFromHistory(WatchHistory item) async {
+    setState(() {
+      _watchHistory = _watchHistory
+          .where((e) => e.historyId != item.historyId)
+          .toList();
+    });
+    await _databaseService.removeFromWatchHistory(item.historyId);
+    _loadWatchHistory(showSpinner: false);
   }
 
   Future<void> _playContent(WatchHistory item) async {
@@ -256,7 +261,7 @@ class _WatchHistoryScreenState extends State<WatchHistoryScreen>
                   itemBuilder: (context, index) {
                     final item = _watchHistory[index];
                     return Dismissible(
-                      key: Key(item.contentId),
+                      key: Key(item.historyId),
                       background: Container(
                         color: Colors.red,
                         alignment: Alignment.centerRight,
@@ -265,7 +270,7 @@ class _WatchHistoryScreenState extends State<WatchHistoryScreen>
                       ),
                       direction: DismissDirection.endToStart,
                       onDismissed: (direction) {
-                        _removeFromHistory(item.contentId);
+                        _removeFromHistory(item);
                       },
                       child: InkWell(
                         onTap: () => _playContent(item),

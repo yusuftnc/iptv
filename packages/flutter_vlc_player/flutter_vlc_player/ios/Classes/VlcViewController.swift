@@ -31,8 +31,11 @@ public class VLCViewController: NSObject, FlutterPlatformView {
         
         self.hostedView = UIView(frame: frame)
         self.vlcMediaPlayer = VLCMediaPlayer()
-//        self.vlcMediaPlayer.libraryInstance.debugLogging = true
-//        self.vlcMediaPlayer.libraryInstance.debugLoggingLevel = 3
+        #if DEBUG
+        // Teşhis: TV'ye aktarmadaki donmalar (chromecast sout) yalnız libvlc logunda görünür.
+        self.vlcMediaPlayer.libraryInstance.debugLogging = true
+        self.vlcMediaPlayer.libraryInstance.debugLoggingLevel = 3
+        #endif
         self.mediaEventChannel = mediaEventChannel
         self.mediaEventChannelHandler = VLCPlayerEventStreamHandler()
         self.rendererEventChannel = rendererEventChannel

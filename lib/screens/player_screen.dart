@@ -946,7 +946,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
       final initialOptions = VlcPlayerOptions(
         advanced: VlcAdvancedOptions([
           VlcAdvancedOptions.networkCaching(
-            widget.contentType == 'live' ? 800 : 2000,
+            // VOD: telefon üzerinden TV'ye aktarmada kısa tampon donmaya açık.
+            widget.contentType == 'live' ? 800 : 5000,
           ),
         ]),
         http: VlcHttpOptions([
@@ -1312,6 +1313,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
           activeAudio >= 0 &&
           audioTracks.containsKey(activeAudio)) {
         _defaultAudioId = activeAudio;
+        Log.d('DBG',
+            'Default audio: $activeAudio (${audioTracks[activeAudio]}) tracks=$audioTracks');
       }
 
       if (mounted) {
@@ -1448,6 +1451,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   (position.inSeconds - (_lastSavedPosition?.inSeconds ?? 0))
                           .abs() >=
                       5) &&
+              position.inSeconds != _lastSavedPosition?.inSeconds &&
               position.inSeconds > 0 &&
               !isEnded) {
             _updateWatchPosition();
@@ -1785,11 +1789,19 @@ class _PlayerScreenState extends State<PlayerScreen> {
     await _syncPreferredTracks();
     if (!mounted) return;
 
+    final relay = _tvWouldPlayOtherAudio;
+    Log.d(
+      'Cast',
+      'audio default=$_defaultAudioId (${_audioTracks[_defaultAudioId]}) '
+          'first=$_firstAudioId (${_audioTracks[_firstAudioId]}) '
+          'current=$_currentAudioId (${_audioTracks[_currentAudioId]}) '
+          '-> ${relay ? 'telefon üzerinden' : 'normal cast'}',
+    );
     if (!CastService.instance.isSupported) {
       await _castViaPhone(controller);
       return;
     }
-    if (_audioDiffersFromDefault) {
+    if (relay) {
       final accepted = await _confirmPhoneRelay();
       if (!accepted || !mounted) return;
       await _castViaPhone(controller);
@@ -1798,7 +1810,25 @@ class _PlayerScreenState extends State<PlayerScreen> {
     await _castDirect(controller);
   }
 
-  /// Yayında birden çok ses varsa ve seçili olan varsayılan değilse true.
+  /// Dosyadaki ilk ses parçası (VLC id'leri dosya sırasıyla artıyor).
+  int? get _firstAudioId {
+    final ids = _audioTracks.keys.where((id) => id >= 0).toList()..sort();
+    return ids.isEmpty ? null : ids.first;
+  }
+
+  /// Normal Cast'te TV dosyadaki "varsayılan" işaretine bakmıyor ve alıcı
+  /// gömülü ses parçalarını bildirmediği için dil sonradan değiştirilemiyor
+  /// (M7 + MKV: receiver tracks yalnızca video). TV'nin ilk parçayı çaldığı
+  /// varsayılıyor; seçili ses ilk parça değilse telefon üzerinden aktarılır.
+  bool get _tvWouldPlayOtherAudio {
+    final ids = _audioTracks.keys.where((id) => id >= 0).toList();
+    if (ids.length < 2) return false;
+    final current = _currentAudioId;
+    if (current == null || current < 0) return false;
+    return current != _firstAudioId;
+  }
+
+  /// VLC renderer için: seçili ses, VLC'nin açılışta seçtiği sesten farklı mı.
   bool get _audioDiffersFromDefault {
     final ids = _audioTracks.keys.where((id) => id >= 0).toList()..sort();
     if (ids.length < 2) return false;
@@ -1813,8 +1843,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
       builder: (context) => AlertDialog(
         title: const Text('Telefon üzerinden aktarılacak'),
         content: Text(
-          'Yayın sesi değiştirildiği için görüntü TV’ye telefon '
-          'üzerinden aktarılacak. Yansıtma sürerken uygulama açık kalmalı, '
+          'Seçili ses TV’de doğrudan açılamıyor, bu yüzden görüntü TV’ye '
+          'telefon üzerinden aktarılacak. Yansıtma sürerken uygulama açık kalmalı, '
           'telefonu kilitlemeyin; ekran kendiliğinden kapanmayacak.',
         ),
         actions: [

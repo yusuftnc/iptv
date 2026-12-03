@@ -35,6 +35,11 @@ class IptvService {
   final Map<String, Future<List<Map<String, dynamic>>>> _catalogInflight = {};
   int _catalogEpoch = 0;
 
+  // get_series_info yanıtı: detay + bölüm listesi aynı yanıttan okunur.
+  final Map<String, ({Map<String, dynamic> root, DateTime savedAt})>
+      _seriesRoots = {};
+  final Map<String, Future<Map<String, dynamic>>> _seriesInflight = {};
+
   // Her içerik türü için olası formatlar
   final Map<String, List<String>> _formatTemplates = {
     'live': [
@@ -169,6 +174,8 @@ class IptvService {
     _catalogEpoch++;
     _catalogCache.clear();
     _catalogInflight.clear();
+    _seriesRoots.clear();
+    _seriesInflight.clear();
   }
 
   /// Menüden Yenile: 10 dk katalog önbelleğini at, ağa yeniden çık.
@@ -731,6 +738,54 @@ class IptvService {
     });
   }
 
+  /// Aynı dizi için eşzamanlı istekler tek isteğe iner; yanıt 10 dk bellekte.
+  Future<Map<String, dynamic>> _seriesRoot(String seriesId) {
+    final cacheKey = 'series_info:$seriesId';
+    final cached = _seriesRoots[cacheKey];
+    if (cached != null &&
+        DateTime.now().difference(cached.savedAt) < _catalogTtl) {
+      Log.d('DBG', 'Debug - series_info bellekten: $seriesId');
+      return Future.value(cached.root);
+    }
+    final running = _seriesInflight[cacheKey];
+    if (running != null) return running;
+
+    final epoch = _catalogEpoch;
+    final future = () async {
+      try {
+        final response = await _dio.get(
+          '$_serverUrl/player_api.php',
+          queryParameters: {
+            'username': _username,
+            'password': _password,
+            'action': 'get_series_info',
+            'series_id': seriesId,
+          },
+        );
+        Log.d('DBG',
+            'Debug - series_info $seriesId status: ${response.statusCode}');
+        if (response.statusCode != 200) {
+          throw Exception('Failed to get series info: ${response.statusCode}');
+        }
+        final data = response.data;
+        final root = _asStringKeyedMap(data is String ? json.decode(data) : data);
+        _persist(cacheKey, root);
+        if (epoch == _catalogEpoch) {
+          _seriesRoots[cacheKey] = (root: root, savedAt: DateTime.now());
+        }
+        return root;
+      } catch (e) {
+        final saved = await _restore(cacheKey);
+        if (saved is! Map) rethrow;
+        return _asStringKeyedMap(saved);
+      } finally {
+        _seriesInflight.remove(cacheKey);
+      }
+    }();
+    _seriesInflight[cacheKey] = future;
+    return future;
+  }
+
   // Dizi detaylarını getir
   Future<Map<String, dynamic>> getSeriesInfo(String seriesId) async {
     try {
@@ -738,35 +793,8 @@ class IptvService {
         throw Exception('User not logged in');
       }
 
-      final cacheKey = 'series_info:$seriesId';
-      Map<String, dynamic> root;
-      try {
-        final response = await AppLoadingGate.whileBusy(
-          () => _dio.get(
-            '$_serverUrl/player_api.php',
-            queryParameters: {
-              'username': _username,
-              'password': _password,
-              'action': 'get_series_info',
-              'series_id': seriesId,
-            },
-          ),
-        );
-
-        Log.d("DBG", 'Debug - Response status: ${response.statusCode}');
-        Log.d("DBG", 'Debug - HAM API YANITI:');
-        Log.d("DBG", response.data.toString());
-
-        if (response.statusCode != 200) {
-          throw Exception('Failed to get series info: ${response.statusCode}');
-        }
-        root = _asStringKeyedMap(response.data);
-        _persist(cacheKey, root);
-      } catch (e) {
-        final saved = await _restore(cacheKey);
-        if (saved is! Map) rethrow;
-        root = _asStringKeyedMap(saved);
-      }
+      final root =
+          await AppLoadingGate.whileBusy(() => _seriesRoot(seriesId));
 
       final info = _asStringKeyedMap(root['info']);
       dynamic backdrop = info['backdrop_path'];
@@ -793,9 +821,6 @@ class IptvService {
         'seasons': root['seasons'] ?? [],
         'episodes': root['episodes'] ?? {},
       };
-
-      Log.d("DBG", 'Debug - İşlenmiş dizi bilgileri:');
-      Log.d("DBG", seriesInfo.toString());
 
       return seriesInfo;
     } catch (e) {
@@ -840,41 +865,10 @@ class IptvService {
   ) async {
     return AppLoadingGate.whileBusy(() async {
       try {
-        if (kDebugMode)
-          Log.d("DBG", 'Debug - Getting episodes for series ID: $seriesId');
-        final uri = Uri.parse('$_serverUrl/player_api.php').replace(
-          queryParameters: {
-            'username': _username,
-            'password': _password,
-            'action': 'get_series_info',
-            'series_id': seriesId,
-          },
-        );
+        final data = await _seriesRoot(seriesId);
 
-        if (kDebugMode)
-          Log.d(
-            "DBG",
-            'Debug - Request URL: ${uri.toString().replaceAll(_password!, '****')}',
-          );
-        final cacheKey = 'series_info:$seriesId';
-        dynamic data;
-        try {
-          final response = await _httpGet(uri);
-          Log.d('DBG', 'Debug - Response status: ${response.statusCode}');
-          Log.d('DBG', 'Debug - Response headers: ${response.headers}');
-          Log.d('DBG', 'Debug - Response body: ${response.body}');
-          if (response.statusCode != 200) {
-            throw Exception('status ${response.statusCode}');
-          }
-          data = json.decode(response.body);
-          if (data is Map) _persist(cacheKey, data);
-        } catch (e) {
-          data = await _restore(cacheKey);
-          if (data == null) rethrow;
-        }
-
-        if (data is Map<String, dynamic> && data['episodes'] != null) {
-          final episodes = data['episodes'] as Map<String, dynamic>;
+        if (data['episodes'] is Map) {
+          final episodes = _asStringKeyedMap(data['episodes']);
           final result = <String, List<Map<String, dynamic>>>{};
 
           episodes.forEach((season, seasonEpisodes) {

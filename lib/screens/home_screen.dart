@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:flutter/services.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:sutu_player/utils/logger.dart';
@@ -55,7 +56,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<WatchHistory> _lastWatchedMovies = [];
   List<WatchHistory> _lastWatchedSeries = [];
   int _loadSeq = 0;
-  Timer? _proUnlockHoldTimer;
+  int _proSwipeCount = 0;
+  double _proSwipeDx = 0;
+  DateTime? _proSwipeLastAt;
 
   @override
   void initState() {
@@ -67,28 +70,35 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   void dispose() {
-    _proUnlockHoldTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     CloudSyncService.instance.revision.removeListener(_onCloudRevision);
     super.dispose();
   }
 
-  void _cancelProUnlockHold() {
-    _proUnlockHoldTimer?.cancel();
-    _proUnlockHoldTimer = null;
-  }
-
-  void _startProUnlockHold() {
-    _cancelProUnlockHold();
-    _proUnlockHoldTimer = Timer(const Duration(seconds: 5), () {
-      _proUnlockHoldTimer = null;
-      PurchaseService.instance.unlockEverythingLocally();
-      HapticFeedback.mediumImpact();
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Pro açıldı')),
-      );
-    });
+  void _onProSwipeEnd(DragEndDetails details) {
+    final dx = _proSwipeDx;
+    _proSwipeDx = 0;
+    final now = DateTime.now();
+    final last = _proSwipeLastAt;
+    // Sağdan sola veya kısa kaydırma sayacı sıfırlar; aralar 2 sn'yi geçmesin.
+    if (dx < 60 || (details.primaryVelocity ?? 0) < 0) {
+      _proSwipeCount = 0;
+      _proSwipeLastAt = null;
+      return;
+    }
+    if (last == null || now.difference(last) > const Duration(seconds: 2)) {
+      _proSwipeCount = 0;
+    }
+    _proSwipeCount++;
+    _proSwipeLastAt = now;
+    if (_proSwipeCount < 3) return;
+    _proSwipeCount = 0;
+    _proSwipeLastAt = null;
+    PurchaseService.instance.unlockEverythingLocally();
+    HapticFeedback.mediumImpact();
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Pro açıldı')),
+    );
   }
 
   @override
@@ -382,124 +392,147 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         drawer: Drawer(
           child: Material(
             color: context.palette.card,
-            child: ListView(
-              padding: EdgeInsets.zero,
-              children: [
-                DrawerHeader(
-                  decoration: BoxDecoration(
-                    color: context.accent,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Listener(
-                        behavior: HitTestBehavior.opaque,
-                        onPointerDown: (_) => _startProUnlockHold(),
-                        onPointerUp: (_) => _cancelProUnlockHold(),
-                        onPointerCancel: (_) => _cancelProUnlockHold(),
-                        child: const Text(
-                          'SUTU Player',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 24,
+            child: CustomScrollView(
+              slivers: [
+                SliverList.list(
+                  children: [
+                    DrawerHeader(
+                      decoration: BoxDecoration(
+                        color: context.accent,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'SUTU Player',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 24,
+                            ),
                           ),
-                        ),
+                          const SizedBox(height: 10),
+                          Text(
+                            'Kullanıcı: ${_iptvService.getUsername() ?? ''}',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 16,
+                            ),
+                          ),
+                          const Spacer(),
+                          FutureBuilder<PackageInfo>(
+                            future: PackageInfo.fromPlatform(),
+                            builder: (context, snapshot) {
+                              final info = snapshot.data;
+                              if (info == null) return const SizedBox.shrink();
+                              return Text(
+                                'v${info.version} (${info.buildNumber})',
+                                style: const TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 12,
+                                ),
+                              );
+                            },
+                          ),
+                        ],
                       ),
-                      const SizedBox(height: 10),
-                      Text(
-                        'Kullanıcı: ${_iptvService.getUsername() ?? ''}',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 16,
-                        ),
+                    ),
+                    ListTile(
+                      title: Text(
+                        'Anasayfa',
+                        style: TextStyle(color: context.palette.text),
                       ),
-                    ],
-                  ),
-                ),
-                ListTile(
-                  title: Text(
-                    'Anasayfa',
-                    style: TextStyle(color: context.palette.text),
-                  ),
-                  leading: Icon(
-                    Icons.home,
-                    color: context.palette.text,
-                  ),
-                  onTap: () {
-                    Navigator.pop(context);
-                    _logout();
-                  },
-                ),
-                ListTile(
-                  title: Text(
-                    'Favoriler',
-                    style: TextStyle(color: context.palette.text),
-                  ),
-                  leading: Icon(
-                    Icons.favorite,
-                    color: context.palette.text,
-                  ),
-                  onTap: () {
-                    Navigator.pop(context);
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (context) => const FavoritesScreen(),
+                      leading: Icon(
+                        Icons.home,
+                        color: context.palette.text,
                       ),
-                    ).then((_) => _reloadContinueWatching());
-                  },
-                ),
-                ListTile(
-                  title: Text(
-                    'İzleme Geçmişi',
-                    style: TextStyle(color: context.palette.text),
-                  ),
-                  leading: Icon(
-                    Icons.history,
-                    color: context.palette.text,
-                  ),
-                  onTap: () {
-                    Navigator.pop(context);
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (context) => const WatchHistoryScreen(),
+                      onTap: () {
+                        Navigator.pop(context);
+                        _logout();
+                      },
+                    ),
+                    ListTile(
+                      title: Text(
+                        'Favoriler',
+                        style: TextStyle(color: context.palette.text),
                       ),
-                    ).then((_) => _reloadContinueWatching());
-                  },
-                ),
-                ListTile(
-                  title: Text(
-                    'Pro',
-                    style: TextStyle(color: context.palette.text),
-                  ),
-                  leading: Icon(
-                    Icons.workspace_premium_outlined,
-                    color: context.palette.text,
-                  ),
-                  onTap: () {
-                    Navigator.pop(context);
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (context) => const PaywallScreen(),
+                      leading: Icon(
+                        Icons.favorite,
+                        color: context.palette.text,
                       ),
-                    );
-                  },
+                      onTap: () {
+                        Navigator.pop(context);
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (context) => const FavoritesScreen(),
+                          ),
+                        ).then((_) => _reloadContinueWatching());
+                      },
+                    ),
+                    ListTile(
+                      title: Text(
+                        'İzleme Geçmişi',
+                        style: TextStyle(color: context.palette.text),
+                      ),
+                      leading: Icon(
+                        Icons.history,
+                        color: context.palette.text,
+                      ),
+                      onTap: () {
+                        Navigator.pop(context);
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (context) => const WatchHistoryScreen(),
+                          ),
+                        ).then((_) => _reloadContinueWatching());
+                      },
+                    ),
+                    ListTile(
+                      title: Text(
+                        'Pro',
+                        style: TextStyle(color: context.palette.text),
+                      ),
+                      leading: Icon(
+                        Icons.workspace_premium_outlined,
+                        color: context.palette.text,
+                      ),
+                      onTap: () {
+                        Navigator.pop(context);
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (context) => const PaywallScreen(),
+                          ),
+                        );
+                      },
+                    ),
+                    ListTile(
+                      title: Text(
+                        'Yenile',
+                        style: TextStyle(color: context.palette.text),
+                      ),
+                      leading: Icon(
+                        Icons.refresh,
+                        color: context.palette.text,
+                      ),
+                      onTap: () {
+                        Navigator.pop(context);
+                        unawaited(_refreshContent());
+                      },
+                    ),
+                  ],
                 ),
-                ListTile(
-                  title: Text(
-                    'Yenile',
-                    style: TextStyle(color: context.palette.text),
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onHorizontalDragStart: (_) => _proSwipeDx = 0,
+                    onHorizontalDragUpdate: (d) => _proSwipeDx += d.delta.dx,
+                    onHorizontalDragEnd: _onProSwipeEnd,
+                    onHorizontalDragCancel: () => _proSwipeDx = 0,
+                    child: const SizedBox(height: 120),
                   ),
-                  leading: Icon(
-                    Icons.refresh,
-                    color: context.palette.text,
-                  ),
-                  onTap: () {
-                    Navigator.pop(context);
-                    unawaited(_refreshContent());
-                  },
                 ),
               ],
             ),
@@ -553,7 +586,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Widget _buildBody() {
     // Gate HTTP+parse bitmeden inebilir; o sırada siyah boşluk olmasın.
     if (_isLoading) {
-      return const BrandLoadingCurtain(opaque: true);
+      // Gate açıkken logoyu kökteki overlay çiziyor; burada yalnız zemin.
+      return ValueListenableBuilder<int>(
+        valueListenable: AppLoadingGate.listenable,
+        builder: (context, depth, _) =>
+            BrandLoadingCurtain(opaque: true, showLogo: depth == 0),
+      );
     }
 
     if (_errorMessage.isNotEmpty) {

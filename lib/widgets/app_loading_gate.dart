@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 
 import 'brand_loading_curtain.dart';
 
@@ -21,7 +22,16 @@ class AppLoadingGate {
     _hideTimer?.cancel();
     _hideTimer = null;
     _depth++;
-    if (listenable.value == 0) listenable.value = _depth;
+    if (listenable.value != 0) return;
+    // initState gibi build fazından çağrılırsa overlay'i o kare bitince aç.
+    final scheduler = SchedulerBinding.instance;
+    if (scheduler.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+      scheduler.addPostFrameCallback((_) {
+        if (_depth > 0 && listenable.value == 0) listenable.value = _depth;
+      });
+    } else {
+      listenable.value = _depth;
+    }
   }
 
   static void pop() {

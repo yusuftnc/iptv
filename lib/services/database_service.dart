@@ -157,11 +157,11 @@ class DatabaseService {
     }
   }
 
-  Future<void> removeFromWatchHistory(String contentId) async {
+  Future<void> removeFromWatchHistory(String historyId) async {
     final box = await Hive.openBox<WatchHistory>(_watchHistoryBox);
-    await box.delete(contentId);
+    await box.delete(historyId);
     if (!_applyingRemote) {
-      unawaited(CloudSyncService.instance.deleteWatch(contentId));
+      unawaited(CloudSyncService.instance.deleteWatch(historyId));
     }
   }
 

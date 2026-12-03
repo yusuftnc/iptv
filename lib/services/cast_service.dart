@@ -277,8 +277,27 @@ class CastService {
     );
 
     Log.d('Cast', 'Playing on ${device?.friendlyName ?? 'connected TV'}');
+    unawaited(_logReceiverTracks());
 
     await _applyPreferredAudio(preferredAudioLabel);
+  }
+
+  /// Alıcının bildirdiği parçalar ve aktif olan; TV'nin hangi sesi çaldığını görmek için.
+  Future<void> _logReceiverTracks() async {
+    final client = GoogleCastRemoteMediaClient.instance;
+    for (var i = 0; i < 10; i++) {
+      final status = client.mediaStatus;
+      final tracks = status?.mediaInformation?.tracks ?? const [];
+      if (tracks.isNotEmpty || i == 9) {
+        Log.d(
+          'Cast',
+          'receiver tracks: ${tracks.map((t) => '${t.trackId}:${t.type}:${t.name}/${t.language}').join(', ')} '
+              'active=${status?.activeTrackIds}',
+        );
+        return;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
   }
 
   /// Telefonda seçili ses parçasının dilini (örn. "Turkish - AC3…") TV'deki
