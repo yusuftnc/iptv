@@ -4,5 +4,59 @@ service cloud.firestore {
     match /users/{userId}/{document=**} {
       allow read, write: if request.auth != null && request.auth.uid == userId;
     }
+
+    function policyPath() {
+      return /databases/$(database)/documents/device_policy/default;
+    }
+
+    function hasPolicy() {
+      return exists(policyPath());
+    }
+
+    function policy() {
+      return get(policyPath()).data;
+    }
+
+    function flag(name) {
+      return hasPolicy() && name in policy() ? policy()[name] : true;
+    }
+
+    function expectedActive(install) {
+      return install == 'store' ? flag('storeDefault') : flag('manualDefault');
+    }
+
+    match /device_policy/default {
+      allow read: if true;
+      allow create: if request.resource.data.storeDefault == true
+        && request.resource.data.manualDefault == true
+        && request.resource.data.keys().hasOnly(['storeDefault', 'manualDefault']);
+      allow update, delete: if false;
+    }
+
+    match /devices/{deviceId} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if request.resource.data.androidId == deviceId
+        && request.resource.data.install in ['store', 'manual']
+        && request.resource.data.active is bool
+        && request.resource.data.active == expectedActive(request.resource.data.install);
+      allow update: if request.resource.data.active == resource.data.active
+        && request.resource.data.install == resource.data.install
+        && request.resource.data.androidId == resource.data.androidId
+        && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['lastSeen', 'brand', 'model', 'sdk', 'appVersion']);
+      allow delete: if false;
+    }
+
+    match /supports/{supportId} {
+      allow create: if request.resource.data.keys().hasOnly(['message', 'deviceId', 'createdAt'])
+        && request.resource.data.message is string
+        && request.resource.data.message.size() > 0
+        && request.resource.data.message.size() <= 2000
+        && request.resource.data.deviceId is string
+        && request.resource.data.deviceId.size() <= 128
+        && request.resource.data.createdAt == request.time;
+      allow read, update, delete: if false;
+    }
   }
 }

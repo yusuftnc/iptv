@@ -7,7 +7,9 @@ class Log {
   static final LogLevel level = _readLevel();
 
   static LogLevel _readLevel() {
-    const val = String.fromEnvironment('LOG_LEVEL', defaultValue: 'info');
+    // Varsayılan debug: Cast/ses teşhis satırları Log.d ile yazılıyor.
+    // Release'te her metot kDebugMode'a baktığı için hiçbir şey basılmaz.
+    const val = String.fromEnvironment('LOG_LEVEL', defaultValue: 'debug');
     switch (val) {
       case 'error':
         return LogLevel.error;

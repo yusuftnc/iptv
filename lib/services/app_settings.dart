@@ -169,6 +169,17 @@ class AppText {
     'nameNeeded': 'Bu bir kanal listesi. Kaydetmek için playlist adı gir.',
     'add': 'Ekle',
     'open': 'Aç',
+    'deviceClosed': 'Bu cihaz kapatıldı',
+    'deviceClosedBody': 'Yetki sorunu yaşıyorsunuz, lütfen destek talebi oluşturunuz.',
+    'deviceOffline': 'Bağlantı gerekli',
+    'deviceOfflineBody': 'Cihaz kaydı doğrulanamadı. İnternet gelince tekrar dene.',
+    'deviceRetry': 'Tekrar dene',
+    'support': 'Destek',
+    'supportHint': 'lütfen yaşadığınız sorunu yazınız.',
+    'supportSend': 'Gönder',
+    'supportSent': 'İletin ulaştı.',
+    'supportFailed': 'İletilemedi. İnterneti kontrol edip tekrar dene.',
+    'supportEmpty': 'Bir şeyler yaz.',
   };
 
   static const _en = {
@@ -211,5 +222,16 @@ class AppText {
     'nameNeeded': 'This is a channel list. Enter a playlist name to save it.',
     'add': 'Add',
     'open': 'Open',
+    'deviceClosed': 'This device is turned off',
+    'deviceClosedBody': 'You are experiencing an authorization issue; please submit a support request.',
+    'deviceOffline': 'Connection required',
+    'deviceOfflineBody': 'The device could not be verified. Try again when you are online.',
+    'deviceRetry': 'Try again',
+    'support': 'Support',
+    'supportHint': 'Please describe the problem you are experiencing.',
+    'supportSend': 'Send',
+    'supportSent': 'Message received.',
+    'supportFailed': 'Could not send. Check your connection and try again.',
+    'supportEmpty': 'Write something.',
   };
 }

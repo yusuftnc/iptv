@@ -18,6 +18,7 @@ import 'search_screen.dart';
 import 'favorites_screen.dart';
 import 'watch_history_screen.dart';
 import 'paywall_screen.dart';
+import 'support_screen.dart';
 import '../widgets/app_loading_gate.dart';
 import '../widgets/banner_ad_slot.dart';
 import '../widgets/brand_loading_curtain.dart';
@@ -503,6 +504,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           context,
                           MaterialPageRoute(
                             builder: (context) => const PaywallScreen(),
+                          ),
+                        );
+                      },
+                    ),
+                    ListTile(
+                      title: Text(
+                        'Destek',
+                        style: TextStyle(color: context.palette.text),
+                      ),
+                      leading: Icon(
+                        Icons.support_agent,
+                        color: context.palette.text,
+                      ),
+                      onTap: () {
+                        Navigator.pop(context);
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (context) => const SupportScreen(),
                           ),
                         );
                       },

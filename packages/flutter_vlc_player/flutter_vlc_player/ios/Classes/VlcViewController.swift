@@ -33,8 +33,8 @@ public class VLCViewController: NSObject, FlutterPlatformView {
         self.vlcMediaPlayer = VLCMediaPlayer()
         #if DEBUG
         // Teşhis: TV'ye aktarmadaki donmalar (chromecast sout) yalnız libvlc logunda görünür.
-        self.vlcMediaPlayer.libraryInstance.debugLogging = true
-        self.vlcMediaPlayer.libraryInstance.debugLoggingLevel = 3
+        // VLCConsoleLogger stderr'e yazar, flutter run onu göstermez; NSLog'a köprüle.
+        self.vlcMediaPlayer.libraryInstance.loggers = [VlcDebugNSLogger()]
         #endif
         self.mediaEventChannel = mediaEventChannel
         self.mediaEventChannelHandler = VLCPlayerEventStreamHandler()
@@ -325,11 +325,33 @@ public class VLCViewController: NSObject, FlutterPlatformView {
             return
         }
         let rendererItems = self.rendererEventChannelHandler.renderItems
-        let rendererItem = rendererItems.first { $0.name == query }
-            ?? rendererItems.first { $0.name.contains(query) }
-        self.vlcMediaPlayer.setRendererItem(rendererItem)
-        self.vlcMediaPlayer.play()
+        guard let rendererItem = rendererItems.first(where: { $0.name == query })
+            ?? rendererItems.first(where: { $0.name.contains(query) }) else {
+            self.vlcMediaPlayer.setRendererItem(nil)
+            self.vlcMediaPlayer.play()
+            return
+        }
+        // VLC cihazı .local adıyla bağlar; ağda IPv6 varsa TV'ye köşeli
+        // parantezsiz IPv6 yayın adresi verir ve TV açamaz (Media load failed).
+        // Aynı cihazı IPv4 adresiyle hedefleyen bir renderer item kullan.
+        let resolver = CastIPv4Resolver(displayName: rendererItem.name)
+        self.ipv4Resolver = resolver
+        resolver.resolve(timeout: 3.0) { [weak self] host, port in
+            guard let self = self else { return }
+            self.ipv4Resolver = nil
+            var target = rendererItem
+            if let host = host, let item = VlcIPv4RendererItem.make(
+                name: rendererItem.name, host: host, port: port, flags: rendererItem.flags) {
+                NSLog("VLC cast: %@ -> IPv4 %@:%d", rendererItem.name, host, port)
+                target = item
+            } else {
+                NSLog("VLC cast: %@ için IPv4 bulunamadı, VLC'nin kendi adresi kullanılıyor", rendererItem.name)
+            }
+            self.vlcMediaPlayer.setRendererItem(target)
+            self.vlcMediaPlayer.play()
+        }
     }
+    private var ipv4Resolver: CastIPv4Resolver?
     
     public func startRecording(saveDirectory: String) -> NSNumber{
         return (!self.vlcMediaPlayer.startRecording(atPath: saveDirectory)) as NSNumber
@@ -713,3 +735,168 @@ extension VLCMediaPlayer {
     
 }
 
+
+#if DEBUG
+/// Teşhis: libvlc mesajlarını NSLog'a basar (flutter run konsolunda görünür).
+/// Hata/uyarıların hepsi; debug/info yalnız TV'ye aktarma zincirinden.
+final class VlcDebugNSLogger: NSObject, VLCLogging {
+    var level: VLCLogLevel = .debug
+    private static let castModules = ["chromecast", "transcode", "stream out", "stream_out", "sout", "mux", "encoder", "demux_filter", "packetizer"]
+
+    func handleMessage(_ message: String, logLevel: VLCLogLevel, context: VLCLogContext?) {
+        let module = context?.module ?? "?"
+        let type = context?.objectType ?? "?"
+        if logLevel.rawValue > VLCLogLevel.warning.rawValue {
+            let key = "\(module) \(type)".lowercased()
+            guard Self.castModules.contains(where: { key.contains($0) }) else { return }
+        }
+        let tag = ["E", "W", "I", "D"][min(max(Int(logLevel.rawValue), 0), 3)]
+        let line = "VLC/\(tag) \(type) \(module): \(message)"
+        NSLog("%@", line)
+        Self.queue.async { Self.append(line) }
+    }
+
+    // flutter run native logu her zaman iletmiyor; Documents/vlc_debug.log'a da yaz.
+    private static let queue = DispatchQueue(label: "vlc.debug.log")
+    private static let fileURL: URL = {
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return dir.appendingPathComponent("vlc_debug.log")
+    }()
+    private static var handle: FileHandle? = {
+        FileManager.default.createFile(atPath: fileURL.path, contents: nil)
+        return try? FileHandle(forWritingTo: fileURL)
+    }()
+    private static let stamp: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss.SSS"
+        return f
+    }()
+
+    private static func append(_ line: String) {
+        guard let h = handle, let data = "\(stamp.string(from: Date())) \(line)\n".data(using: .utf8) else { return }
+        h.write(data)
+    }
+}
+#endif
+
+
+/// Chromecast cihazını Bonjour ile bulup IPv4 adresini çıkarır.
+/// VLC'nin bonjour modülüyle aynı görünen adı üretir: "fn (md)".
+final class CastIPv4Resolver: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
+    private let displayName: String
+    private let browser = NetServiceBrowser()
+    private var services: [NetService] = []
+    private var completion: ((String?, Int) -> Void)?
+
+    init(displayName: String) {
+        self.displayName = displayName
+    }
+
+    func resolve(timeout: TimeInterval, completion: @escaping (String?, Int) -> Void) {
+        self.completion = completion
+        browser.delegate = self
+        browser.searchForServices(ofType: "_googlecast._tcp.", inDomain: "local.")
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in
+            self?.finish(nil, 0)
+        }
+    }
+
+    private func finish(_ host: String?, _ port: Int) {
+        guard let done = completion else { return }
+        completion = nil
+        browser.stop()
+        services.forEach { $0.stop() }
+        services.removeAll()
+        done(host, port)
+    }
+
+    func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
+        services.append(service)
+        service.delegate = self
+        service.resolve(withTimeout: 2.5)
+    }
+
+    func netServiceDidResolveAddress(_ sender: NetService) {
+        guard completion != nil, Self.displayName(of: sender) == displayName else { return }
+        if let ip = Self.ipv4(of: sender) {
+            finish(ip, sender.port > 0 ? sender.port : 8009)
+        }
+    }
+
+    static func displayName(of s: NetService) -> String {
+        guard let txt = s.txtRecordData() else { return s.name }
+        let d = NetService.dictionary(fromTXTRecord: txt)
+        if let md = d["md"], let fn = d["fn"],
+           let model = String(data: md, encoding: .utf8),
+           let name = String(data: fn, encoding: .utf8) {
+            return "\(name) (\(model))"
+        }
+        return s.name
+    }
+
+    static func ipv4(of s: NetService) -> String? {
+        for data in s.addresses ?? [] {
+            let ip: String? = data.withUnsafeBytes { raw in
+                guard let sa = raw.baseAddress?.assumingMemoryBound(to: sockaddr.self),
+                      sa.pointee.sa_family == sa_family_t(AF_INET) else { return nil }
+                var addr = raw.baseAddress!.assumingMemoryBound(to: sockaddr_in.self).pointee.sin_addr
+                var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                guard inet_ntop(AF_INET, &addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil else { return nil }
+                return String(cString: buf)
+            }
+            if let ip = ip { return ip }
+        }
+        return nil
+    }
+}
+
+/// VLC'nin bonjour modülünün yaptığı gibi bir chromecast renderer item'ı,
+/// ancak "chromecast://<IPv4>:<port>" adresiyle oluşturur.
+enum VlcIPv4RendererItem {
+    private typealias NewFn = @convention(c) (
+        UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>,
+        UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, Int32
+    ) -> UnsafeMutableRawPointer?
+    private typealias ReleaseFn = @convention(c) (UnsafeMutableRawPointer) -> Void
+    // ARC'yi karıştırmamak için alloc/init ham işaretçiyle çağrılır (alloc +1, init self'i tüketir, +1 döner).
+    private typealias AllocFn = @convention(c) (AnyClass, Selector) -> UnsafeMutableRawPointer?
+    private typealias InitFn = @convention(c) (UnsafeMutableRawPointer, Selector, UnsafeMutableRawPointer) -> UnsafeMutableRawPointer?
+
+    private static let vlcCanVideo: Int32 = 0x0002 // VLC_RENDERER_CAN_VIDEO
+
+    static func make(name: String, host: String, port: Int, flags: Int32) -> VLCRendererItem? {
+        let rtld = UnsafeMutableRawPointer(bitPattern: -2) // RTLD_DEFAULT
+        guard let newSym = dlsym(rtld, "vlc_renderer_item_new"),
+              let relSym = dlsym(rtld, "vlc_renderer_item_release") else { return nil }
+        let newItem = unsafeBitCast(newSym, to: NewFn.self)
+        let release = unsafeBitCast(relSym, to: ReleaseFn.self)
+
+        let allocSel = NSSelectorFromString("alloc")
+        let sel = NSSelectorFromString("initWithRendererItem:")
+        guard let allocM = class_getClassMethod(VLCRendererItem.self, allocSel),
+              let method = class_getInstanceMethod(VLCRendererItem.self, sel) else { return nil }
+        let allocFn = unsafeBitCast(method_getImplementation(allocM), to: AllocFn.self)
+        let initFn = unsafeBitCast(method_getImplementation(method), to: InitFn.self)
+
+        let uri = "chromecast://\(host):\(port)"
+        let extra: String? = (flags & vlcCanVideo) != 0 ? nil : "no-video"
+        guard let raw = name.withCString({ n in
+            uri.withCString { u in
+                "cc_demux".withCString { demux in
+                    "".withCString { icon in
+                        if let extra = extra {
+                            return extra.withCString { e in newItem("chromecast", n, u, e, demux, icon, flags) }
+                        }
+                        return newItem("chromecast", n, u, nil, demux, icon, flags)
+                    }
+                }
+            }
+        }) else { return nil }
+
+        // initWithRendererItem: kendi referansını alır (hold); bizimkini bırak.
+        defer { release(raw) }
+        guard let allocated = allocFn(VLCRendererItem.self, allocSel),
+              let inited = initFn(allocated, sel, raw) else { return nil }
+        return Unmanaged<VLCRendererItem>.fromOpaque(inited).takeRetainedValue()
+    }
+}

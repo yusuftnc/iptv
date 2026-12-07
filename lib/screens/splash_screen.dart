@@ -4,11 +4,12 @@ import 'package:flutter/material.dart';
 import '../models/saved_playlist.dart';
 import '../services/app_settings.dart';
 import '../services/cloud_sync_service.dart';
+import '../services/device_registry.dart';
 import '../services/iptv_service.dart';
-import '../services/m3u_parser.dart';
 import '../services/playlist_content.dart';
 import '../services/storage_service.dart';
 import '../widgets/brand_loading_curtain.dart';
+import 'device_gate_screen.dart';
 import 'home_screen.dart';
 import 'm3u_list_screen.dart';
 import 'player_screen.dart';
@@ -22,15 +23,30 @@ class SplashScreen extends StatefulWidget {
 }
 
 class _SplashScreenState extends State<SplashScreen> {
+  DeviceGate? _gate;
+  int _bootGen = 0;
+
   @override
   void initState() {
     super.initState();
-    _checkLoginStatus();
+    _boot();
+  }
+
+  Future<void> _boot({bool reset = false}) async {
+    final gen = ++_bootGen;
+    if (reset && mounted) setState(() => _gate = null);
+    final gateFuture = DeviceRegistry.instance.ensure();
+    await Future.delayed(const Duration(seconds: 2));
+    final gate = await gateFuture;
+    if (!mounted || gen != _bootGen) return;
+    if (gate.access != DeviceAccess.allowed) {
+      setState(() => _gate = gate);
+      return;
+    }
+    await _checkLoginStatus();
   }
 
   Future<void> _checkLoginStatus() async {
-    await Future.delayed(const Duration(seconds: 2));
-
     if (!mounted) return;
 
     final storage = StorageService();
@@ -161,6 +177,13 @@ class _SplashScreenState extends State<SplashScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final gate = _gate;
+    if (gate != null && gate.access != DeviceAccess.allowed) {
+      return DeviceGateScreen(
+        gate: gate,
+        onRetry: () => _boot(reset: true),
+      );
+    }
     return const Scaffold(
       body: BrandLoadingCurtain(opaque: true),
     );
