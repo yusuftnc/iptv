@@ -17,7 +17,7 @@ if (hasReleaseKey) {
 }
 
 android {
-    namespace = "  "
+    namespace = "com.yusuf.player"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = "27.0.12077973"
 

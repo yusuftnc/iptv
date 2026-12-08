@@ -1,6 +1,10 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    match /users/{userId} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+
     match /users/{userId}/{document=**} {
       allow read, write: if request.auth != null && request.auth.uid == userId;
     }
@@ -25,6 +29,16 @@ service cloud.firestore {
       return install == 'store' ? flag('storeDefault') : flag('manualDefault');
     }
 
+    function accountLink() {
+      return request.auth != null
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['accountIds'])
+        && request.resource.data.accountIds is list
+        && request.resource.data.accountIds.hasAll(resource.data.get('accountIds', []))
+        && request.resource.data.accountIds.hasOnly(
+          resource.data.get('accountIds', []).concat([request.auth.uid])
+        );
+    }
+
     match /device_policy/default {
       allow read: if true;
       allow create: if request.resource.data.storeDefault == true
@@ -43,8 +57,11 @@ service cloud.firestore {
       allow update: if request.resource.data.active == resource.data.active
         && request.resource.data.install == resource.data.install
         && request.resource.data.androidId == resource.data.androidId
-        && request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['lastSeen', 'brand', 'model', 'sdk', 'appVersion']);
+        && (
+          request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['lastSeen', 'brand', 'model', 'sdk', 'appVersion'])
+          || accountLink()
+        );
       allow delete: if false;
     }
 

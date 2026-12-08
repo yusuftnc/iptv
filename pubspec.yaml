@@ -26,8 +26,8 @@ dependencies:
   envied: ^1.3.4
   crypto: ^3.0.7
   cryptography: ^2.9.0
-  flutter_chrome_cast: ^1.4.8
-  flutter_to_airplay: ^2.1.0
+  flutter_chrome_cast: 1.4.8 # 1.5.0 SPM: GoogleCast iOS 16 ister, plugin 15 der → build kırılır
+  flutter_to_airplay: 2.1.0
   firebase_core: ^4.15.0
   firebase_auth: ^6.7.0
   cloud_firestore: ^6.10.0

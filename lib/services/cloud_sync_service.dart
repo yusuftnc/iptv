@@ -14,6 +14,7 @@ import '../models/favorite_item.dart';
 import '../models/watch_history.dart';
 import '../utils/logger.dart';
 import 'database_service.dart';
+import 'device_registry.dart';
 
 /// IPTV girişi aynı olan cihazlar favori ve izleme konumunu paylaşır.
 /// Kimlik = normalize sunucu (host+port) + username. Şifre anahtara girmez.
@@ -59,6 +60,7 @@ class CloudSyncService with WidgetsBindingObserver {
     try {
       await _signIn(host: host, port: port, username: username);
       _started = true;
+      await _rememberDevice();
       await _switchLocalProfileIfNeeded(_profileId(host, port, username));
       await pullAndMerge(force: true);
       await flush();
@@ -417,6 +419,24 @@ class CloudSyncService with WidgetsBindingObserver {
     } catch (e) {
       Log.d('CloudSync', 'Firebase yapılandırılmadı, senkron kapalı.');
       return false;
+    }
+  }
+
+  Future<void> _rememberDevice() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null || uid.isEmpty) return;
+    try {
+      final deviceId = await DeviceRegistry.instance.currentDeviceId();
+      if (deviceId.isEmpty) return;
+      await _userCol.set(
+        {'deviceIds': FieldValue.arrayUnion([deviceId])},
+        SetOptions(merge: true),
+      );
+      await FirebaseFirestore.instance.collection('devices').doc(deviceId).update({
+        'accountIds': FieldValue.arrayUnion([uid]),
+      });
+    } catch (e, st) {
+      Log.e('CloudSync', e, st);
     }
   }
 
